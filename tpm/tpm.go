@@ -8,7 +8,6 @@ import (
 	"io"
 	"math/big"
 	"sync"
-	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/psanford/tpm-fido/internal/lencode"
@@ -78,13 +77,6 @@ func primaryKeyTmpl(seed, applicationParam []byte) tpm2.Public {
 	}
 }
 
-var baseTime = time.Date(2021, time.January, 1, 0, 0, 0, 0, time.UTC)
-
-func (t *TPM) Counter() uint32 {
-	unix := time.Now().Unix()
-	return uint32(unix - baseTime.Unix())
-}
-
 // Register a new key with the TPM for the given applicationParam.
 // RegisterKey returns the KeyHandle or an error.
 func (t *TPM) RegisterKey(applicationParam []byte) ([]byte, *big.Int, *big.Int, error) {
@@ -136,9 +128,11 @@ func (t *TPM) RegisterKey(applicationParam []byte) ([]byte, *big.Int, *big.Int, 
 	var out bytes.Buffer
 	enc := lencode.NewEncoder(&out, lencode.SeparatorOpt(separator))
 
-	enc.Encode(private)
-	enc.Encode(public)
-	enc.Encode(randSeed)
+	for _, part := range [][]byte{private, public, randSeed} {
+		if err := enc.Encode(part); err != nil {
+			return nil, nil, nil, fmt.Errorf("encode key handle: %w", err)
+		}
+	}
 
 	keyHandle, _, err := tpm2.Load(tpm, parentHandle, "", public, private)
 	if err != nil {

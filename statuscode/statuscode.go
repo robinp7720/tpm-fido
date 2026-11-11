@@ -4,6 +4,7 @@ package statuscode
 // https://fidoalliance.org/specs/fido-u2f-v1.2-ps-20170411/fido-u2f-raw-message-formats-v1.2-ps-20170411.html
 
 const (
+	InternalError          = 0x6f00 // Backend failure; the daemon remains available.
 	NoError                = 0x9000 // The command completed successfully without error.
 	ConditionsNotSatisfied = 0x6985 // The request was rejected due to test-of-user-presence being required.
 	WrongData              = 0x6A80 // The request was rejected due to an invalid key handle.
