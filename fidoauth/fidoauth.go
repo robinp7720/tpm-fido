@@ -3,6 +3,7 @@ package fidoauth
 
 import (
 	"fmt"
+	"github.com/psanford/tpm-fido/statuscode"
 )
 
 const (
@@ -45,60 +46,85 @@ type AuthenticatorAuthReq struct {
 	KeyHandle        []byte
 }
 
+// DecodeError carries an APDU status so malformed requests get a response.
+type DecodeError struct {
+	Status  uint16
+	Message string
+}
+
+func (e *DecodeError) Error() string { return e.Message }
+func bad(status uint16, message string) (*AuthenticatorRequest, error) {
+	return nil, &DecodeError{status, message}
+}
+
 func DecodeAuthenticatorRequest(raw []byte) (*AuthenticatorRequest, error) {
+	if len(raw) < 4 {
+		return bad(statuscode.WrongLength, "APDU header too short")
+	}
+	if raw[0] != 0 {
+		return bad(statuscode.ClaNotSupported, "unsupported APDU class")
+	}
+	req := &AuthenticatorRequest{Command: raw[1], Param1: raw[2], Param2: raw[3]}
+	if req.Command != CmdRegister && req.Command != CmdAuthenticate && req.Command != CmdVersion {
+		return bad(statuscode.InsNotSupported, "unsupported instruction")
+	}
+	if req.Param2 != 0 {
+		return bad(statuscode.WrongData, "invalid P2")
+	}
 	if len(raw) < 7 {
-		return nil, fmt.Errorf("authenticator request too short")
-	}
-
-	req := AuthenticatorRequest{
-		Command: raw[1],
-		Param1:  raw[2],
-		Param2:  raw[3],
-		Size:    (int(raw[4]) << 16) | (int(raw[5]) << 8) | int(raw[6]),
-		Data:    raw[7:],
-	}
-
-	if req.Command == CmdRegister {
-		var reg AuthenticatorRegisterReq
-		if len(req.Data) < len(reg.ChallengeParam)+len(reg.ApplicationParam) {
-			return nil, fmt.Errorf("register request incorrect size: %d", len(req.Data))
+		// ISO 7816 case 1/2 is useful for the bodyless VERSION command.
+		if req.Command != CmdVersion || (len(raw) != 4 && len(raw) != 5) {
+			return bad(statuscode.WrongLength, "extended APDU header missing")
 		}
-
+	} else {
+		if raw[4] != 0 {
+			return bad(statuscode.WrongLength, "expected extended APDU")
+		}
+		req.Size = int(raw[5])<<8 | int(raw[6])
+		end := 7 + req.Size
+		// HID clients differ in whether they append the two-byte expected length (Le).
+		if len(raw) != end && len(raw) != end+2 {
+			return bad(statuscode.WrongLength, "APDU length mismatch")
+		}
+		req.Data = raw[7:end]
+	}
+	switch req.Command {
+	case CmdRegister:
+		if req.Param1 & ^uint8(0x80) != 0 {
+			return bad(statuscode.WrongData, "invalid registration P1")
+		}
+		if len(req.Data) != 64 {
+			return bad(statuscode.WrongLength, "registration requires 64 bytes")
+		}
+		reg := &AuthenticatorRegisterReq{}
 		copy(reg.ChallengeParam[:], req.Data[:32])
 		copy(reg.ApplicationParam[:], req.Data[32:])
-		req.Register = &reg
-	} else if req.Command == CmdAuthenticate {
-		var auth AuthenticatorAuthReq
-
-		if len(req.Data) < len(auth.ChallengeParam)+len(auth.ApplicationParam)+2 {
-			return nil, fmt.Errorf("authenticate request too small: %d", len(req.Data))
+		req.Register = reg
+	case CmdAuthenticate:
+		if len(req.Data) < 65 {
+			return bad(statuscode.WrongLength, "authentication data too short")
 		}
-
-		auth.Ctrl = AuthCtrl(req.Param1)
-
+		auth := &AuthenticatorAuthReq{Ctrl: AuthCtrl(req.Param1)}
 		switch auth.Ctrl {
 		case CtrlCheckOnly, CtrlEnforeUserPresenceAndSign, CtrlDontEnforeUserPresenceAndSign:
 		default:
-			return nil, fmt.Errorf("unknown ctrl type: %02x", auth.Ctrl)
+			return bad(statuscode.WrongData, "invalid authentication control")
 		}
-
-		data := req.Data
-		copy(auth.ChallengeParam[:], data[:32])
-		data = data[32:]
-
-		copy(auth.ApplicationParam[:], data[:32])
-		data = data[32:]
-
-		khLen := data[0]
-		data = data[1:]
-
-		if len(data) < int(khLen) {
-			return nil, fmt.Errorf("key handle len too short %d vs %d", len(data), int(khLen))
+		n := int(req.Data[64])
+		if len(req.Data) != 65+n {
+			return bad(statuscode.WrongLength, fmt.Sprintf("key handle length mismatch: %d", n))
 		}
-
-		auth.KeyHandle = data[:khLen]
-		req.Authenticate = &auth
+		copy(auth.ChallengeParam[:], req.Data[:32])
+		copy(auth.ApplicationParam[:], req.Data[32:64])
+		auth.KeyHandle = req.Data[65:]
+		req.Authenticate = auth
+	case CmdVersion:
+		if req.Param1 != 0 {
+			return bad(statuscode.WrongData, "invalid version P1")
+		}
+		if len(req.Data) != 0 {
+			return bad(statuscode.WrongLength, "version takes no data")
+		}
 	}
-
-	return &req, nil
+	return req, nil
 }
