@@ -21,8 +21,8 @@ verification through polkit. Existing U2F credential handles remain compatible.
 GitHub's **Passkeys** flow requires FIDO2 and user verification. The old U2F-only
 implementation could only satisfy its **Security keys / two-factor
 authentication** flow. Selecting a passkey now opens your desktop authentication
-prompt. Password or fingerprint availability follows your system's polkit/PAM
-configuration. Each operation requires fresh verification; login to the desktop
+prompt by default. Password or fingerprint availability follows your system's polkit/PAM
+configuration. By default each operation requires fresh verification; login to the desktop
 alone is not treated as proof of user presence.
 
 This is a software authenticator with TPM-protected keys, not a FIDO-certified
@@ -79,10 +79,25 @@ To run:
 ```
 Note: do not run with `sudo` or as root, as it will not work.
 
+## Optional automatic approval
+
+Run `tpm-fido --insecure-auto-approve` to skip all password, PIN, fingerprint,
+and confirmation prompts from the authenticator. This applies to FIDO2 and U2F,
+including browser key selection. Existing credentials remain usable.
+
+This mode asserts user presence and verification to browsers **without actually
+checking either**, retaining compatibility with sites that require UV. It does
+not provide FIDO user verification: any process with access to the authenticator
+can request signatures without human approval. TPM protection of key material
+still applies. Browser/site dialogs are controlled by the browser/site.
+Remove the flag and restart to restore polkit verification. Polkit is not used
+in automatic mode.
+
 ## Dependencies
 
 Runtime: Linux UHID, a TPM 2.0 device, `pkcheck`, polkit, and a desktop
-polkit authentication agent. No separate authenticator PIN is needed.
+polkit authentication agent (the last three are only needed in the default
+verification mode). No separate authenticator PIN is needed.
 
 ## Credential state
 

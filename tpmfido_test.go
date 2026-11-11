@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"github.com/fxamacker/cbor/v2"
 	"github.com/psanford/tpm-fido/ctap2"
 	"github.com/psanford/tpm-fido/fidohid"
 	"github.com/psanford/tpm-fido/internal/authstate"
@@ -13,6 +14,77 @@ import (
 	"github.com/psanford/tpm-fido/statuscode"
 	"testing"
 )
+
+func TestAutomaticApprovalWithoutPolkit(t *testing.T) {
+	oldBackend, oldApproval := *backend, *insecureAutoApprove
+	t.Cleanup(func() { *backend, *insecureAutoApprove = oldBackend, oldApproval })
+	*backend, *insecureAutoApprove = "memory", true
+	// No authentication executable can be found: successful operations must
+	// come from the explicit override, not an available/cached polkit grant.
+	t.Setenv("PATH", t.TempDir())
+	s, err := newServer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.state.Close()
+	call := func(cmd byte, params map[int]interface{}, want byte) map[int]cbor.RawMessage {
+		t.Helper()
+		body, err := cbor.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := s.handle(context.Background(), 1, fidohid.CmdCbor, append([]byte{cmd}, body...))
+		if out[0] != want {
+			t.Fatalf("command %x: status %x, want %x", cmd, out[0], want)
+		}
+		var result map[int]cbor.RawMessage
+		if len(out) > 1 {
+			if err := cbor.Unmarshal(out[1:], &result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return result
+	}
+	params := map[int]interface{}{
+		1: make([]byte, 32), 2: map[string]string{"id": "approval.test"},
+		3: authstate.User{ID: []byte{1}},
+		4: []map[string]interface{}{{"type": "public-key", "alg": -7}},
+		7: map[string]bool{"rk": true, "uv": true},
+		8: []byte{}, 9: 1,
+	}
+	call(1, params, ctap2.PINNotSet) // Browser selection also skips prompts.
+	delete(params, 8)
+	delete(params, 9)
+	call(1, params, ctap2.OK)
+	result := call(2, map[int]interface{}{1: "approval.test", 2: make([]byte, 32), 5: map[string]bool{"uv": true}}, ctap2.OK)
+	var auth []byte
+	if err := cbor.Unmarshal(result[2], &auth); err != nil || len(auth) < 37 || auth[32] != 5 {
+		t.Fatalf("automatic mode must preserve browser UP/UV compatibility: %x (%v)", auth, err)
+	}
+	app := sha256.Sum256([]byte("approval.test"))
+	id := s.state.Find("approval.test")[0].ID
+	data := append(make([]byte, 32), app[:]...)
+	data = append(data, byte(len(id)))
+	data = append(data, id...)
+	out := s.handle(context.Background(), 1, fidohid.CmdMsg, u2fRequest(2, 3, data))
+	if len(out) < 3 || out[0] != 1 || binary.BigEndian.Uint16(out[len(out)-2:]) != statuscode.NoError {
+		t.Fatalf("automatic U2F approval failed: %x", out)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !errors.Is(s.verify(ctx, "approval.test"), context.Canceled) {
+		t.Fatal("automatic approval ignored cancellation")
+	}
+	*insecureAutoApprove = false
+	defaultServer, err := newServer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer defaultServer.state.Close()
+	if err := defaultServer.verify(context.Background(), "approval.test"); err == nil {
+		t.Fatal("default mode bypassed missing polkit")
+	}
+}
 
 func u2fRequest(cmd, ctrl byte, data []byte) []byte {
 	return append([]byte{0, cmd, ctrl, 0, 0, byte(len(data) >> 8), byte(len(data))}, data...)

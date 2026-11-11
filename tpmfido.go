@@ -35,6 +35,7 @@ var backend = flag.String("backend", "tpm", "tpm|memory (memory credentials do n
 var device = flag.String("device", "/dev/tpmrm0", "TPM device path")
 var stateDir = flag.String("state-dir", "", "private credential state directory (default: $XDG_DATA_HOME/tpm-fido)")
 var deviceName = flag.String("name", "tpm-fido", "HID device name")
+var insecureAutoApprove = flag.Bool("insecure-auto-approve", false, "skip all human verification and automatically assert presence/verification")
 
 func main() {
 	flag.Parse()
@@ -49,7 +50,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("ready: FIDO2 passkeys and U2F; user verification via polkit")
+	if *insecureAutoApprove {
+		log.Printf("ready: FIDO2 passkeys and U2F; insecure automatic approval enabled (no human verification)")
+	} else {
+		log.Printf("ready: FIDO2 passkeys and U2F; user verification via polkit")
+	}
 	token.Run(ctx)
 }
 
@@ -102,6 +107,11 @@ func newServer(ctx context.Context) (*server, error) {
 		return nil, err
 	}
 	s := &server{signer: signer, state: state, verify: verification.Verify, root: ctx}
+	if *insecureAutoApprove {
+		// Explicit local policy override: preserve browser compatibility by
+		// asserting UP/UV without a human gesture. Never enable by default.
+		s.verify = func(ctx context.Context, _ string) error { return ctx.Err() }
+	}
 	s.fido2 = ctap2.New(signer, state, s.verify)
 	return s, nil
 }
