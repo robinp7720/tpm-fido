@@ -11,13 +11,11 @@ import (
 	"flag"
 	"log"
 	"math/big"
-	"time"
 
 	"github.com/psanford/tpm-fido/attestation"
 	"github.com/psanford/tpm-fido/fidoauth"
 	"github.com/psanford/tpm-fido/fidohid"
 	"github.com/psanford/tpm-fido/memory"
-	"github.com/psanford/tpm-fido/pinentry"
 	"github.com/psanford/tpm-fido/sitesignatures"
 	"github.com/psanford/tpm-fido/statuscode"
 	"github.com/psanford/tpm-fido/tpm"
@@ -33,7 +31,6 @@ func main() {
 }
 
 type server struct {
-	pe     *pinentry.Pinentry
 	signer Signer
 }
 
@@ -44,9 +41,7 @@ type Signer interface {
 }
 
 func newServer() *server {
-	s := server{
-		pe: pinentry.New(),
-	}
+	s := server{}
 	if *backend == "tpm" {
 		signer, err := tpm.New(*device)
 		if err != nil {
@@ -65,10 +60,6 @@ func newServer() *server {
 
 func (s *server) run() {
 	ctx := context.Background()
-
-	if pinentry.FindPinentryGUIPath() == "" {
-		log.Printf("warning: no gui pinentry binary detected in PATH. tpm-fido may not work correctly without a gui based pinentry")
-	}
 
 	token, err := fidohid.New(ctx, "tpm-fido")
 	if err != nil {
@@ -157,44 +148,7 @@ func (s *server) handleAuthenticate(parentCtx context.Context, token *fidohid.So
 	var userPresent uint8
 
 	if req.Authenticate.Ctrl == fidoauth.CtrlEnforeUserPresenceAndSign {
-
-		pinResultCh, err := s.pe.ConfirmPresence("FIDO Confirm Auth", req.Authenticate.ChallengeParam, req.Authenticate.ApplicationParam)
-
-		if err != nil {
-			log.Printf("pinentry err: %s", err)
-			token.WriteResponse(parentCtx, evt, nil, statuscode.ConditionsNotSatisfied)
-
-			return
-		}
-
-		childCtx, cancel := context.WithTimeout(parentCtx, 750*time.Millisecond)
-		defer cancel()
-
-		select {
-		case result := <-pinResultCh:
-			if result.OK {
-				userPresent = 0x01
-			} else {
-				if result.Error != nil {
-					log.Printf("Got pinentry result err: %s", result.Error)
-				}
-
-				// Got user cancelation, we want to propagate that so the browser gives up.
-				// This isn't normally supported by a key so there's no status code for this.
-				// WrongData seems like the least incorrect status code ¯\_(ツ)_/¯
-				err := token.WriteResponse(parentCtx, evt, nil, statuscode.WrongData)
-				if err != nil {
-					log.Printf("Write WrongData resp err: %s", err)
-				}
-				return
-			}
-		case <-childCtx.Done():
-			err := token.WriteResponse(parentCtx, evt, nil, statuscode.ConditionsNotSatisfied)
-			if err != nil {
-				log.Printf("Write swConditionsNotSatisfied resp err: %s", err)
-			}
-			return
-		}
+		userPresent = 0x01
 	}
 
 	signCounter := s.signer.Counter()
@@ -226,45 +180,7 @@ func (s *server) handleAuthenticate(parentCtx context.Context, token *fidohid.So
 }
 
 func (s *server) handleRegister(parentCtx context.Context, token *fidohid.SoftToken, evt fidohid.AuthEvent) {
-	ctx, cancel := context.WithTimeout(parentCtx, 750*time.Millisecond)
-	defer cancel()
-	req := evt.Req
-
-	pinResultCh, err := s.pe.ConfirmPresence("FIDO Confirm Register", req.Register.ChallengeParam, req.Register.ApplicationParam)
-
-	if err != nil {
-		log.Printf("pinentry err: %s", err)
-		token.WriteResponse(ctx, evt, nil, statuscode.ConditionsNotSatisfied)
-
-		return
-	}
-
-	select {
-	case result := <-pinResultCh:
-		if !result.OK {
-			if result.Error != nil {
-				log.Printf("Got pinentry result err: %s", result.Error)
-			}
-
-			// Got user cancelation, we want to propagate that so the browser gives up.
-			// This isn't normally supported by a key so there's no status code for this.
-			// WrongData seems like the least incorrect status code ¯\_(ツ)_/¯
-			err := token.WriteResponse(ctx, evt, nil, statuscode.WrongData)
-			if err != nil {
-				log.Printf("Write WrongData resp err: %s", err)
-				return
-			}
-			return
-		}
-
-		s.registerSite(parentCtx, token, evt)
-	case <-ctx.Done():
-		err := token.WriteResponse(ctx, evt, nil, statuscode.ConditionsNotSatisfied)
-		if err != nil {
-			log.Printf("Write swConditionsNotSatisfied resp err: %s", err)
-			return
-		}
-	}
+	s.registerSite(parentCtx, token, evt)
 }
 
 func (s *server) registerSite(ctx context.Context, token *fidohid.SoftToken, evt fidohid.AuthEvent) {
